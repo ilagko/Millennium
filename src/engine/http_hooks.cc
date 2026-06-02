@@ -194,6 +194,11 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
         { "requestId", message["requestId"] }
     };
 
+    if (!is_browser_hook_allowed_url(requestUrl)) {
+        m_cdp->send_host("Fetch.continueRequest", params);
+        return;
+    }
+
     /** check if the request URL is a do-not-hook URL. */
     for (const auto& doNotHook : g_js_and_css_hook_blacklist) {
         if (std::regex_match(requestUrl, std::regex(doNotHook))) {
@@ -309,12 +314,17 @@ void network_hook_ctl::init()
         });
     }
 
-    /** hook documents */
-    patterns.push_back({
-        { "urlPattern",   "*"        },
-        { "resourceType", "Document" },
-        { "requestStage", "Response" }
-    });
+    /**
+     * Hook documents only on Steam-owned surfaces. Third-party pages must remain untouched
+     * for security and fingerprinting compatibility.
+     */
+    for (const auto& pattern : get_browser_hook_url_patterns()) {
+        patterns.push_back({
+            { "urlPattern",   pattern     },
+            { "resourceType", "Document"  },
+            { "requestStage", "Response"  }
+        });
+    }
 
     const auto params = nlohmann::json::object({
         { "patterns", patterns }

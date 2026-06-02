@@ -36,6 +36,8 @@
 #include "millennium/thread_pool.h"
 
 #include <atomic>
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <utility>
@@ -45,6 +47,7 @@
 #include <regex>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <unordered_set>
 
@@ -73,6 +76,95 @@ static const std::unordered_set<std::string> g_js_and_css_hook_blacklist = {
     R"(https?:\/\/(?:[\w-]+\.)*chromewebstore\.google\.com\/[^\s"']*)",
 };
 // clang-format on
+
+static const std::vector<std::string> g_browser_hook_allowed_hosts = {
+    "store.steampowered.com",
+    "steamcommunity.com",
+    "help.steampowered.com",
+    "checkout.steampowered.com",
+    "steam.tv",
+};
+
+inline std::string lower_ascii(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch)
+    {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return value;
+}
+
+inline std::string host_from_url(const std::string& url)
+{
+    const size_t scheme_end = url.find("://");
+    if (scheme_end == std::string::npos) {
+        return {};
+    }
+
+    const std::string scheme = lower_ascii(url.substr(0, scheme_end));
+    if (scheme != "http" && scheme != "https") {
+        return {};
+    }
+
+    const size_t authority_start = scheme_end + 3;
+    const size_t authority_end = url.find_first_of("/?#", authority_start);
+    std::string authority = url.substr(authority_start, authority_end == std::string::npos ? std::string::npos : authority_end - authority_start);
+
+    if (const size_t userinfo_end = authority.rfind('@'); userinfo_end != std::string::npos) {
+        authority = authority.substr(userinfo_end + 1);
+    }
+
+    if (!authority.empty() && authority.front() == '[') {
+        return {};
+    }
+
+    if (const size_t port_start = authority.find(':'); port_start != std::string::npos) {
+        authority = authority.substr(0, port_start);
+    }
+
+    authority = lower_ascii(authority);
+    while (!authority.empty() && authority.back() == '.') {
+        authority.pop_back();
+    }
+    return authority;
+}
+
+inline bool host_matches_allowed_host(std::string_view host, std::string_view allowed_host)
+{
+    if (host == allowed_host) {
+        return true;
+    }
+
+    return host.size() > allowed_host.size() && host.ends_with(allowed_host) && host[host.size() - allowed_host.size() - 1] == '.';
+}
+
+inline bool is_browser_hook_allowed_url(const std::string& url)
+{
+    const std::string host = host_from_url(url);
+    if (host.empty()) {
+        return false;
+    }
+
+    return std::any_of(g_browser_hook_allowed_hosts.begin(), g_browser_hook_allowed_hosts.end(), [&host](const std::string& allowed_host)
+    {
+        return host_matches_allowed_host(host, allowed_host);
+    });
+}
+
+inline std::vector<std::string> get_browser_hook_url_patterns()
+{
+    std::vector<std::string> patterns;
+    patterns.reserve(g_browser_hook_allowed_hosts.size() * 4);
+
+    for (const auto& host : g_browser_hook_allowed_hosts) {
+        patterns.push_back(std::format("http://{}/*", host));
+        patterns.push_back(std::format("https://{}/*", host));
+        patterns.push_back(std::format("http://*.{}/*", host));
+        patterns.push_back(std::format("https://*.{}/*", host));
+    }
+
+    return patterns;
+}
 
 class network_hook_ctl
 {
